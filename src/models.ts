@@ -1,7 +1,7 @@
 import { Schema, model, Types } from 'mongoose';
 const make = (name: string, def: object) => model<any>(name, new Schema(def, { timestamps: true }));
 const owner = { type: Types.ObjectId, ref: 'User', required: true, index: true };
-export const User = make('User', { name: String, email: { type: String, unique: true, required: true, lowercase: true }, password: { type: String, select: false }, university: String, role: { type: String, default: 'student' }, status: { type: String, default: 'active' }, freeUsed: { type: Boolean, default: false }, credits: { type: Number, default: 0, min: 0 } });
+export const User = make('User', { name: String, email: { type: String, unique: true, required: true, lowercase: true }, password: { type: String, select: false }, university: String, role: { type: String, default: 'student' }, status: { type: String, default: 'active' }, freeUsed: { type: Boolean, default: false }, credits: { type: Number, default: 0, min: 0 }, plan: String, planExpires: Date });
 export const Material = make('Material', { owner, title: String, course: String, text: String });
 export const Course = make('Course', { owner, title: String, code: String });
 export const Playlist = make('Playlist', { owner, name: String, songs: [{ type: Types.ObjectId, ref: 'Song' }] });

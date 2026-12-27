@@ -16,6 +16,7 @@ r.post('/login', async (req, res) => {
   if (!u?.password || !(await bcrypt.compare(text(req.body.password, 'Password', 72), u.password)) || u.status !== 'active') throw new Fail(401, 'Wrong email or password');
   signIn(res, u);
 });
+r.get('/config', (_req, res) => { res.json({ googleClientId: env.google ?? '' }); });
 r.post('/google', async (req, res) => {
   if (!env.google) throw new Fail(503, 'Google sign-in is not configured');
   const p = (await google.verifyIdToken({ idToken: text(req.body.credential, 'Credential', 5000), audience: env.google }).catch(() => { throw new Fail(401, 'Google sign-in failed'); })).getPayload();

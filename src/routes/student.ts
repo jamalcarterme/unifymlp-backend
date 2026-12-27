@@ -35,7 +35,7 @@ r.post('/songs', async (req: any, res) => {
   if (!music.ready) throw new Fail(503, 'Music generation is not connected yet');
   // Atomic charge: free song first, then a credit.
   const free = await User.findOneAndUpdate({ _id: req.user.id, freeUsed: false }, { freeUsed: true });
-  if (!free && !(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gt: 0 } }, { $inc: { credits: -1 } }))) throw new Fail(402, 'Buy credits to make another song');
+  if (!free && !(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gt: 0 }, planExpires: { $gt: new Date() } }, { $inc: { credits: -1 } }))) throw new Fail(402, 'Buy credits to make another song');
   try {
     const providerJobId = await music.submit({ lyrics, genre: String(req.body.genre), duration: Number(req.body.duration) });
     const s = await Song.create({ owner: req.user.id, title: m.title, course: m.course, lyrics, genre: req.body.genre, status: 'generating_music', providerJobId });
@@ -72,6 +72,6 @@ r.get('/users/profile', (req: any, res) => { res.json({ items: [{ name: req.user
 r.patch('/users/profile', async (req: any, res) => { await User.updateOne({ _id: req.user.id }, { name: text(req.body.name, 'Name'), university: text(req.body.university, 'University') }); res.json({}); });
 r.get('/dashboard', async (req: any, res) => {
   const owner = req.user.id; const [songs, mats, courses, tries] = await Promise.all([Song, Material, Course, Attempt].map((M: any) => M.find({ owner }).sort('-createdAt').limit(5)));
-  res.json({ name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.credits, recentlyPlayed: [], recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
+  res.json({ name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.planExpires > new Date() ? req.user.credits : 0, plan: req.user.planExpires > new Date() ? req.user.plan : 'Free', recentlyPlayed: [], recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
 });
 export default r;

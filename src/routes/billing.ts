@@ -2,8 +2,10 @@ import { Router, RequestHandler } from 'express';
 import crypto from 'crypto';
 import { env } from '../config';
 import { Settings, Txn, User } from '../models';
+import { music } from '../services/music';
 import { auth, Fail } from '../http';
-export const plans = async (): Promise<any[]> => JSON.parse((await Settings.findOne({ key: 'main' }))?.plans || '[]');
+const DEFAULTS = [{ id: 'starter', name: 'Starter', price: 1500, credits: 10 }, { id: 'advanced', name: 'Advanced', price: 3000, credits: 25 }, { id: 'pro', name: 'Pro', price: 5000, credits: 50 }];
+export const plans = async (): Promise<any[]> => JSON.parse((await Settings.findOne({ key: 'main' }))?.plans || JSON.stringify(DEFAULTS));
 const paystack = async (path: string, body?: object): Promise<any> => {
   if (!env.paystack) throw new Fail(503, 'Payments are not configured');
   const r = await fetch('https://api.paystack.co' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${env.paystack}`, 'Content-Type': 'application/json' } });
@@ -15,7 +17,7 @@ async function settle(reference: string) {
   const d = await paystack(`/transaction/verify/${encodeURIComponent(reference)}`);
   if (d.status !== 'success' || d.amount !== t.amount * 100 || d.currency !== 'NGN') throw new Fail(402, 'Payment is not confirmed');
   // Only the request that flips the status grants credits.
-  if (await Txn.findOneAndUpdate({ reference, status: 'pending' }, { status: 'success' })) await User.updateOne({ _id: t.owner }, { $inc: { credits: t.credits } });
+  if (await Txn.findOneAndUpdate({ reference, status: 'pending' }, { status: 'success' })) await User.updateOne({ _id: t.owner }, { credits: t.credits, plan: t.plan, planExpires: new Date(Date.now() + 30 * 864e5) });
 }
 export const webhook: RequestHandler = async (req, res) => {
   const sig = crypto.createHmac('sha512', env.paystack ?? '').update(req.body).digest('hex');
@@ -26,6 +28,7 @@ export const webhook: RequestHandler = async (req, res) => {
 const r = Router();
 r.get('/plans', async (_req, res) => res.json({ plans: await plans() }));
 r.post('/checkout', auth, async (req: any, res) => {
+  if (!music.ready) throw new Fail(503, 'Paid plans open when song generation goes live');
   const p = (await plans()).find(x => x.id === req.body.planId); if (!p) throw new Fail(404, 'Plan not found');
   const reference = `um_${crypto.randomUUID()}`;
   await Txn.create({ owner: req.user.id, reference, amount: p.price, credits: p.credits, plan: p.name });

@@ -32,6 +32,7 @@ app.use(errors);
   await mongoose.connect(env.mongo);
   if (env.adminEmail && env.adminPassword && env.adminPassword.length >= 8 && !(await User.exists({ email: env.adminEmail })))
     await User.create({ name: 'Admin', email: env.adminEmail, password: await bcrypt.hash(env.adminPassword, 12), role: 'admin' });
+  else if (!env.adminEmail || !env.adminPassword || env.adminPassword.length < 8) console.warn('Admin not created: set ADMIN_EMAIL and an ADMIN_PASSWORD of 8+ characters');
   const server = app.listen(env.port, () => console.log(`API on ${env.port}`));
   process.on('SIGTERM', () => server.close(() => mongoose.disconnect()));
 })().catch(e => { console.error(e.message); process.exit(1); });
