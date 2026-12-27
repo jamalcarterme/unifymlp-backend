@@ -21,7 +21,13 @@ r.post('/google', async (req, res) => {
   if (!env.google) throw new Fail(503, 'Google sign-in is not configured');
   const p = (await google.verifyIdToken({ idToken: text(req.body.credential, 'Credential', 5000), audience: env.google }).catch(() => { throw new Fail(401, 'Google sign-in failed'); })).getPayload();
   if (!p?.email || !p.email_verified) throw new Fail(401, 'Google email is not verified');
-  const u = (await User.findOne({ email: p.email.toLowerCase() })) ?? (await User.create({ name: p.name, email: p.email }));
+  const email = p.email.toLowerCase();
+  let u = await User.findOne({ email });
+  if (!u) {
+    // Only the sign-up button may create an account.
+    if (req.body.mode !== 'register') throw new Fail(404, 'No account found. Please sign up first.');
+    u = await User.create({ name: p.name, email, role: 'student' });
+  }
   if (u.status !== 'active') throw new Fail(401, 'Account unavailable');
   signIn(res, u);
 });

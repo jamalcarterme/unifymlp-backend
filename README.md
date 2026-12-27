@@ -7,3 +7,5 @@ Plans: log in as admin, open /admin/settings and enter JSON, e.g. [{"id":"a","na
 Not done: EROQ generation and webhook (src/services/music.ts needs EROQ's API docs), file/audio storage (only extracted text is kept),
 refresh tokens, Redis queues/cache, subscriptions with expiry, activity and audit logs, university management, playlist editing, tests, OpenAPI.
 The free song is not consumed while music is unconnected. Uploads are processed inside the request.
+
+Data is stored in the `unifymlp` database (override with MONGODB_DB). The admin account is created at startup from ADMIN_EMAIL and ADMIN_PASSWORD.

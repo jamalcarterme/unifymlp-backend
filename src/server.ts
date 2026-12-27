@@ -29,7 +29,8 @@ const errors: ErrorRequestHandler = (e, _req, res, _next) => { const status = e.
 app.use(errors);
 
 (async () => {
-  await mongoose.connect(env.mongo);
+  await mongoose.connect(env.mongo, { dbName: env.db });
+  console.log(`Database: ${env.db}`);
   if (env.adminEmail && env.adminPassword && env.adminPassword.length >= 8 && !(await User.exists({ email: env.adminEmail })))
     await User.create({ name: 'Admin', email: env.adminEmail, password: await bcrypt.hash(env.adminPassword, 12), role: 'admin' });
   else if (!env.adminEmail || !env.adminPassword || env.adminPassword.length < 8) console.warn('Admin not created: set ADMIN_EMAIL and an ADMIN_PASSWORD of 8+ characters');
