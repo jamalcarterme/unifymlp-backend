@@ -4,8 +4,10 @@ FRONTEND_URL takes a comma-separated list; the first is used for payment redirec
 
 Plans: log in as admin, open /admin/settings and enter JSON, e.g. [{"id":"a","name":"Name","price":YOUR_PRICE,"credits":YOUR_CREDITS}] with your own numbers.
 
-Not done: EROQ generation and webhook (src/services/music.ts needs EROQ's API docs), file/audio storage (only extracted text is kept),
-refresh tokens, Redis queues/cache, subscriptions with expiry, activity and audit logs, university management, playlist editing, tests, OpenAPI.
-The free song is not consumed while music is unconnected. Uploads are processed inside the request.
+Music: set EROQ_API_KEY (eroq_sk_...) and keep credits on the Eroq account. Songs are checked when the app polls and saved as MP3 in MongoDB (GridFS), so watch your database size.
+
+Songs are private until the owner shares them to Discover. A 2 minute song costs 2 credits. The free song is 1 minute only.
+
+Not done: refresh tokens, activity logs, tests.
 
 Data is stored in the `unifymlp` database (override with MONGODB_DB). The admin account is created at startup from ADMIN_EMAIL and ADMIN_PASSWORD.

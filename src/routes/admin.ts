@@ -22,7 +22,7 @@ r.get('/:tab', async (req, res) => {
     quizzes: async () => ({ items: await rows(Quiz, 'title difficulty createdAt') }),
     transactions: async () => ({ items: await rows(Txn, 'reference plan amount status createdAt') }),
     revenue: async () => ({ totals: { 'gross revenue (NGN)': await revenue() } }),
-    online: async () => ({ items: [] }),
+    online: async () => ({ items: await rows(User, 'name email university role lastSeen', { lastSeen: { $gt: new Date(Date.now() - 5 * 60000) } }) }),
   };
   if (!Object.hasOwn(views, t)) throw new Fail(404, 'Not found');
   res.json(await views[t]());

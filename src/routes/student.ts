@@ -1,20 +1,32 @@
 import { Router } from 'express';
 import multer from 'multer';
 import mammoth from 'mammoth';
-import { Material, Course, Playlist, Song, Quiz, Attempt, User } from '../models';
+import { Material, Course, Playlist, Song, Quiz, Attempt, User, Play } from '../models';
 import { auth, Fail, text } from '../http';
 import { gemini } from '../services/gemini';
 import { music } from '../services/music';
+import { audioBucket, refresh, refundCharge } from '../services/songs';
 const r = Router(); r.use(auth);
 const upload = multer({ limits: { fileSize: 8e6, files: 5 } });
 const own = async (M: any, req: any, id: unknown) => { const d = /^[a-f\d]{24}$/i.test(String(id)) && (await M.findOne({ _id: id, owner: req.user.id })); if (!d) throw new Fail(404, 'Not found'); return d; };
-const songView = (s: any) => ({ id: s.id, title: s.title, course: s.course, genre: s.genre, status: s.status, audioUrl: s.audioUrl, lyrics: s.lyrics });
+const songView = (s: any) => ({ id: s.id, title: s.title, course: s.course, genre: s.genre, status: s.status, audioUrl: s.audioUrl, lyrics: s.lyrics, shared: s.shared });
+// A student can play their own songs and finished songs that others shared.
+const visible = (req: any) => ({ $or: [{ owner: req.user._id }, { shared: true, status: 'completed' }] });
+const playable = async (req: any, id: unknown) => {
+  const s = /^[a-f\d]{24}$/i.test(String(id)) && (await Song.findOne({ _id: id, ...(req.user.role !== 'admin' && visible(req)) }));
+  if (!s) throw new Fail(404, 'Song not found'); return s;
+};
+const inOrder = async (req: any, ids: any[]) => {
+  const found = new Map((await Song.find({ _id: { $in: ids }, ...visible(req) })).map((s: any) => [s.id, s]));
+  return ids.map(i => found.get(String(i))).filter(Boolean).map(songView);
+};
 const list = (M: any, fields: string[]) => async (req: any, res: any) => res.json({ items: (await M.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((d: any) => Object.fromEntries([['id', d.id], ...fields.map(f => [f, d[f]])])) });
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 r.get('/materials', list(Material, ['title', 'course']));
 r.post('/materials', upload.array('files'), async (req: any, res) => {
   const files = (req.files ?? []) as Express.Multer.File[]; if (!files.length) throw new Fail(400, 'Add a file');
+  if (files.reduce((n, f) => n + f.size, 0) > 14e6) throw new Fail(400, 'Files must total under 14 MB');
   const parts: object[] = [{ text: 'Transcribe the academic content of these files faithfully. Add nothing.' }];
   for (const f of files) {
     if (['application/pdf', 'image/png', 'image/jpeg'].includes(f.mimetype)) parts.push({ inline_data: { mime_type: f.mimetype, data: f.buffer.toString('base64') } });
@@ -25,33 +37,75 @@ r.post('/materials', upload.array('files'), async (req: any, res) => {
   const m = await Material.create({ owner: req.user.id, title: files[0].originalname, course: String(req.body.course ?? '').slice(0, 40), text: await gemini(parts) });
   res.status(201).json({ id: m.id });
 });
-r.post('/lyrics', async (req, res) => { const m = await own(Material, req, req.body.materialId); res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics (verse, chorus, verse, bridge) using only this material:\n${m.text.slice(0, 60000)}` }]) }); });
+r.post('/lyrics', async (req, res) => { const m = await own(Material, req, req.body.materialId); res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics with [Verse], [Chorus] and [Bridge] tags on their own lines, under 2500 characters, using only this material. Return only the lyrics:\n${m.text.slice(0, 60000)}` }]) }); });
 
-r.get('/songs', async (req: any, res) => res.json({ items: (await Song.find({ owner: req.user.id }).sort('-createdAt')).map(songView).filter(s => `${s.title} ${s.course} ${s.genre}`.toLowerCase().includes(String(req.query.q ?? '').toLowerCase())) }));
-r.get('/songs/discover', (_req, res) => { res.json({ items: [] }); }); // songs are private until sharing exists
-r.get('/songs/jobs/:id', async (req, res) => res.json(songView(await own(Song, req, req.params.id))));
+r.get('/songs', async (req: any, res) => res.json({ items: (await Promise.all((await Song.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((s: any, i: number) => i < 10 ? refresh(s) : s))).map(songView).filter(s => `${s.title} ${s.course} ${s.genre}`.toLowerCase().includes(String(req.query.q ?? '').toLowerCase())) }));
+r.get('/songs/discover', async (req: any, res) => {
+  const songs = await Song.find({ shared: true, status: 'completed', owner: { $ne: req.user._id } }).sort('-createdAt').limit(200).populate('owner', 'university');
+  const q = String(req.query.q ?? '').toLowerCase();
+  res.json({ items: songs.map((s: any) => ({ ...songView(s), shared: undefined, university: s.owner?.university ?? '' })).filter(s => `${s.title} ${s.course} ${s.genre} ${s.university}`.toLowerCase().includes(q)) });
+});
+r.patch('/songs/:id/share', async (req, res) => {
+  const s = await own(Song, req, req.params.id);
+  if (s.status !== 'completed') throw new Fail(400, 'Only finished songs can be shared');
+  await Song.updateOne({ _id: s._id }, { shared: req.body.shared === true }); res.json({});
+});
+r.post('/songs/:id/play', async (req: any, res) => {
+  const s = await playable(req, req.params.id);
+  await Play.updateOne({ owner: req.user._id, song: s._id }, { $set: { updatedAt: new Date() } }, { upsert: true }); res.json({});
+});
+r.get('/songs/jobs/:id', async (req, res) => res.json(songView(await refresh(await own(Song, req, req.params.id)))));
+r.get('/songs/:id/audio', async (req: any, res) => {
+  const s = await playable(req, req.params.id);
+  const file = s?.audioId && (await audioBucket().find({ _id: s.audioId }).next());
+  if (!file) throw new Fail(404, 'Audio not found');
+  const size = file.length; let start = 0, end = size - 1;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? ''); // iPhones need range requests
+  if (range && (range[1] || range[2])) {
+    if (range[1]) { start = Number(range[1]); if (range[2]) end = Math.min(Number(range[2]), end); }
+    else start = Math.max(size - Number(range[2]), 0);
+    if (start > end) { res.status(416).set('Content-Range', `bytes */${size}`).end(); return; }
+    res.status(206).set('Content-Range', `bytes ${start}-${end}/${size}`);
+  }
+  res.set({ 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1), 'Cache-Control': 'private, max-age=86400' });
+  audioBucket().openDownloadStream(s.audioId, { start, end: end + 1 }).on('error', () => res.destroy()).pipe(res);
+});
 r.post('/songs', async (req: any, res) => {
-  const m = await own(Material, req, req.body.materialId); const lyrics = text(req.body.lyrics, 'Lyrics', 6000);
+  const m = await own(Material, req, req.body.materialId); const lyrics = text(req.body.lyrics, 'Lyrics', 3000);
+  const genre = text(req.body.genre, 'Genre', 40); const seconds = Number(req.body.duration) === 120 ? 120 : 60;
   if (!music.ready) throw new Fail(503, 'Music generation is not connected yet');
-  // Atomic charge: free song first, then a credit.
-  const free = await User.findOneAndUpdate({ _id: req.user.id, freeUsed: false }, { freeUsed: true });
-  if (!free && !(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gt: 0 }, planExpires: { $gt: new Date() } }, { $inc: { credits: -1 } }))) throw new Fail(402, 'Buy credits to make another song');
+  const cost = seconds === 120 ? 2 : 1;
+  // Atomic charge: free song first, then credits.
+  const free = seconds === 60 && (await User.findOneAndUpdate({ _id: req.user.id, freeUsed: false }, { freeUsed: true }));
+  if (!free && !(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gte: cost }, planExpires: { $gt: new Date() } }, { $inc: { credits: -cost } }))) throw new Fail(402, cost > 1 ? 'A 2 minute song needs 2 credits. Your free song is 1 minute.' : 'Buy credits to make another song');
+  const charge = free ? 'free' : 'credit';
   try {
-    const providerJobId = await music.submit({ lyrics, genre: String(req.body.genre), duration: Number(req.body.duration) });
-    const s = await Song.create({ owner: req.user.id, title: m.title, course: m.course, lyrics, genre: req.body.genre, status: 'generating_music', providerJobId });
+    const providerJobId = await music.submit({ title: m.title, lyrics, genre, seconds });
+    const s = await Song.create({ owner: req.user.id, title: m.title, course: m.course, lyrics, genre, status: 'generating_music', providerJobId, charge, cost });
     res.status(202).json(songView(s));
-  } catch (e) { await User.updateOne({ _id: req.user.id }, free ? { freeUsed: false } : { $inc: { credits: 1 } }); throw e; }
+  } catch (e) { await refundCharge(req.user.id, charge, cost); throw e; }
 });
 
 r.get('/courses', list(Course, ['code', 'title']));
 r.post('/courses', async (req: any, res) => { await Course.create({ owner: req.user.id, title: text(req.body.title, 'Title'), code: text(req.body.code, 'Code', 20) }); res.status(201).json({}); });
 r.get('/playlists', list(Playlist, ['name']));
 r.post('/playlists', async (req: any, res) => { await Playlist.create({ owner: req.user.id, name: text(req.body.name, 'Name') }); res.status(201).json({}); });
+r.get('/playlists/:id', async (req: any, res) => { const p = await own(Playlist, req, req.params.id); res.json({ name: p.name, items: await inOrder(req, p.songs) }); });
+r.post('/playlists/:id/songs', async (req: any, res) => {
+  const p = await own(Playlist, req, req.params.id); const s = await playable(req, req.body.songId);
+  await Playlist.updateOne({ _id: p._id }, { $addToSet: { songs: s._id } }); res.json({});
+});
+r.delete('/playlists/:id/songs/:songId', async (req: any, res) => {
+  const p = await own(Playlist, req, req.params.id);
+  if (/^[a-f\d]{24}$/i.test(req.params.songId)) await Playlist.updateOne({ _id: p._id }, { $pull: { songs: req.params.songId } });
+  res.json({});
+});
+r.delete('/playlists/:id', async (req, res) => { await (await own(Playlist, req, req.params.id)).deleteOne(); res.json({}); });
 
 r.get('/quizzes', list(Attempt, ['title', 'score']));
 r.post('/quizzes', async (req: any, res) => {
   const m = await own(Material, req, req.body.materialId); const difficulty = ['easy', 'medium', 'hard'].includes(req.body.difficulty) ? req.body.difficulty : 'medium';
-  const out = await gemini([{ text: `From only this material, write 5 ${difficulty} questions mixing multiple choice, true/false and short answer. Return JSON {"questions":[{"text":"","options":["only for choice or true/false"],"answer":"","explanation":""}]}:\n${m.text.slice(0, 60000)}` }], true);
+  const out = await gemini([{ text: `From only this material, write 5 ${difficulty} questions mixing multiple choice, true/false and short answer (one to three words). For choice and true/false, answer must exactly equal one of the options. Return JSON {"questions":[{"text":"","options":["only for choice or true/false"],"answer":"","explanation":""}]}:\n${m.text.slice(0, 60000)}` }], true);
   const questions = (out.questions ?? []).filter((q: any) => q.text && q.answer).map((q: any, i: number) => ({ ...q, id: `q${i}` }));
   if (!questions.length) throw new Fail(502, 'Could not build a quiz');
   const z = await Quiz.create({ owner: req.user.id, title: m.title, difficulty, questions });
@@ -60,7 +114,7 @@ r.post('/quizzes', async (req: any, res) => {
 r.post('/quizzes/:id/submit', async (req: any, res) => {
   const z = await own(Quiz, req, req.params.id);
   if (await Attempt.exists({ quiz: z.id, owner: req.user.id })) throw new Fail(409, 'Already submitted');
-  const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+  const norm = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   // Short answers are marked by exact match.
   const results = z.questions.map((q: any) => ({ question: q.text, correct: norm(req.body.answers?.[q.id]) === norm(q.answer) ? 'Yes' : 'No', answer: q.answer, explanation: q.explanation }));
   const score = Math.round((results.filter((x: any) => x.correct === 'Yes').length / results.length) * 100);
@@ -72,6 +126,7 @@ r.get('/users/profile', (req: any, res) => { res.json({ items: [{ name: req.user
 r.patch('/users/profile', async (req: any, res) => { await User.updateOne({ _id: req.user.id }, { name: text(req.body.name, 'Name'), university: text(req.body.university, 'University') }); res.json({}); });
 r.get('/dashboard', async (req: any, res) => {
   const owner = req.user.id; const [songs, mats, courses, tries] = await Promise.all([Song, Material, Course, Attempt].map((M: any) => M.find({ owner }).sort('-createdAt').limit(5)));
-  res.json({ name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.planExpires > new Date() ? req.user.credits : 0, plan: req.user.planExpires > new Date() ? req.user.plan : 'Free', recentlyPlayed: [], recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
+  const recent = await Play.find({ owner }).sort('-updatedAt').limit(5);
+  res.json({ name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.planExpires > new Date() ? req.user.credits : 0, plan: req.user.planExpires > new Date() ? req.user.plan : 'Free', recentlyPlayed: await inOrder(req, recent.map((p: any) => p.song)), recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
 });
 export default r;

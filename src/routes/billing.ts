@@ -17,7 +17,11 @@ async function settle(reference: string) {
   const d = await paystack(`/transaction/verify/${encodeURIComponent(reference)}`);
   if (d.status !== 'success' || d.amount !== t.amount * 100 || d.currency !== 'NGN') throw new Fail(402, 'Payment is not confirmed');
   // Only the request that flips the status grants credits.
-  if (await Txn.findOneAndUpdate({ reference, status: 'pending' }, { status: 'success' })) await User.updateOne({ _id: t.owner }, { credits: t.credits, plan: t.plan, planExpires: new Date(Date.now() + 30 * 864e5) });
+  if (await Txn.findOneAndUpdate({ reference, status: 'pending' }, { status: 'success' })) {
+    // Keep unused credits from a plan that is still running.
+    const u = await User.findById(t.owner); const left = u?.planExpires > new Date() ? u.credits : 0;
+    await User.updateOne({ _id: t.owner }, { credits: left + t.credits, plan: t.plan, planExpires: new Date(Date.now() + 30 * 864e5) });
+  }
 }
 export const webhook: RequestHandler = async (req, res) => {
   const sig = crypto.createHmac('sha512', env.paystack ?? '').update(req.body).digest('hex');

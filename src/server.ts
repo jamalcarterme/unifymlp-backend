@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import { env } from './config';
 import { User } from './models';
 import authRoutes from './routes/auth';
@@ -24,13 +25,17 @@ app.get('/api/health', (_req, res) => { res.json({ ok: true }); });
 app.get('/api/public/stats', async (_req, res) => { const students = await User.countDocuments({ role: 'student' }); res.json(students >= 50 ? { students } : {}); });
 app.use('/api/billing', billing);
 app.use('/api/admin', adminRoutes);
-app.use('/api', rateLimit({ windowMs: 60000, limit: 120 }), student);
+// Limit per account: behind the frontend proxy many students can share one IP address.
+const account = (req: express.Request) => { try { return String((jwt.verify(req.cookies.token, env.jwt) as any).id); } catch { return req.ip ?? ''; } };
+app.use('/api', rateLimit({ windowMs: 60000, limit: 120, keyGenerator: account }), student);
 const errors: ErrorRequestHandler = (e, _req, res, _next) => { const status = e.status || (e.name === 'MulterError' ? 400 : 500); if (status === 500) console.error(e.message); res.status(status).json({ message: status === 500 ? 'Something went wrong' : e.message }); };
 app.use(errors);
 
 (async () => {
   await mongoose.connect(env.mongo, { dbName: env.db });
   console.log(`Database: ${env.db}`);
+  console.log(`Gemini: ${env.gemini ? 'key set' : 'MISSING'} | Eroq music: ${env.eroq ? 'key set' : 'MISSING'}`);
+  if (env.eroq && !env.eroq.startsWith('eroq_sk_')) console.warn('EROQ_API_KEY should start with eroq_sk_');
   if (env.adminEmail && env.adminPassword && env.adminPassword.length >= 8 && !(await User.exists({ email: env.adminEmail })))
     await User.create({ name: 'Admin', email: env.adminEmail, password: await bcrypt.hash(env.adminPassword, 12), role: 'admin' });
   else if (!env.adminEmail || !env.adminPassword || env.adminPassword.length < 8) console.warn('Admin not created: set ADMIN_EMAIL and an ADMIN_PASSWORD of 8+ characters');

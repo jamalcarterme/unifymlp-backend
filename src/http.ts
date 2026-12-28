@@ -10,6 +10,8 @@ export const auth: RequestHandler = async (req: any, _res, next) => {
   try { id = (jwt.verify(req.cookies.token, env.jwt) as any).id; } catch { throw new Fail(401, 'Please log in'); }
   const u = await User.findById(id);
   if (!u || u.status !== 'active') throw new Fail(401, 'Account unavailable');
+  // For the admin online list; written at most once a minute.
+  if (!u.lastSeen || Date.now() - u.lastSeen.getTime() > 60000) await User.updateOne({ _id: u._id }, { lastSeen: new Date() });
   req.user = u; next();
 };
 export const admin: RequestHandler = (req: any, _res, next) => { if (req.user.role !== 'admin') throw new Fail(403, 'Admin access only'); next(); };
