@@ -10,7 +10,7 @@ r.get('/settings', async (_req, res) => res.json({ settings: { plans: JSON.strin
 r.patch('/settings', async (req, res) => {
   let p: any; try { p = JSON.parse(req.body.plans); } catch { throw new Fail(400, 'Plans must be valid JSON'); }
   if (!Array.isArray(p) || !p.every(x => x.id && x.name && x.price > 0 && x.songs > 0 && [1, 2, 3].includes(x.minutes))) throw new Fail(400, 'Each plan needs id, name, price, songs and minutes (1 to 3)');
-  await Settings.updateOne({ key: 'main' }, { plans: JSON.stringify(p) }, { upsert: true }); res.json({});
+  await Settings.updateOne({ key: 'pricing-2' }, { plans: JSON.stringify(p) }, { upsert: true }); res.json({});
 });
 const userRows = async () => {
   const [users, songs] = await Promise.all([User.find().sort('-createdAt').limit(200).lean(), Song.aggregate([{ $group: { _id: '$owner', made: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } }, failed: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } } } }])]);

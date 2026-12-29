@@ -4,9 +4,9 @@ import { env } from '../config';
 import { Settings, Txn, User } from '../models';
 import { music } from '../services/music';
 import { auth, Fail } from '../http';
-const DEFAULTS = [{ id: 'starter', name: 'Starter', price: 1500, songs: 5, minutes: 2 }, { id: 'advanced', name: 'Advanced', price: 3000, songs: 7, minutes: 3 }, { id: 'pro', name: 'Pro', price: 5000, songs: 14, minutes: 3 }];
-// Saved plans from the old credit format are ignored.
-export const plans = async (): Promise<any[]> => { const saved = JSON.parse((await Settings.findOne({ key: 'main' }))?.plans || '[]'); return saved.length && saved.every((p: any) => p.songs && p.minutes) ? saved : DEFAULTS; };
+const DEFAULTS = [{ id: 'basic-10', name: 'Basic', price: 1500, songs: 10, minutes: 2 }, { id: 'basic-20', name: 'Basic', price: 3000, songs: 20, minutes: 3 }, { id: 'basic-45', name: 'Basic', price: 5000, songs: 45, minutes: 3 }, { id: 'monthly', name: 'Monthly', price: 8000, songs: 100, minutes: 3 }];
+// 'pricing-2' so that plans saved under the old pricing don't override these.
+export const plans = async (): Promise<any[]> => { const saved = JSON.parse((await Settings.findOne({ key: 'pricing-2' }))?.plans || '[]'); return saved.length && saved.every((p: any) => p.songs && p.minutes) ? saved : DEFAULTS; };
 const paystack = async (path: string, body?: object): Promise<any> => {
   if (!env.paystack) throw new Fail(503, 'Payments are not configured');
   const r = await fetch('https://api.paystack.co' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${env.paystack}`, 'Content-Type': 'application/json' } });
