@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import multer from 'multer';
 import study from './study';
+import { later } from '../services/later';
+import { Job } from '../models';
 import { fileParts } from '../services/files';
 import { Material, Course, Playlist, Song, Quiz, Attempt, User, Play } from '../models';
 import { auth, Fail, text } from '../http';
@@ -9,6 +11,11 @@ import { music } from '../services/music';
 import { audioBucket, refresh, refundCharge } from '../services/songs';
 const r = Router(); r.use(auth);
 r.use('/study', study);
+r.get('/tasks/:id', async (req: any, res) => {
+  const j: any = /^[a-f\d]{24}$/i.test(req.params.id) && (await Job.findOne({ _id: req.params.id, owner: req.user.id }));
+  if (!j) throw new Fail(404, 'Not found');
+  res.json({ done: j.done, result: j.result, error: j.error });
+});
 const upload = multer({ limits: { fileSize: 8e6, files: 5 } });
 const own = async (M: any, req: any, id: unknown) => { const d = /^[a-f\d]{24}$/i.test(String(id)) && (await M.findOne({ _id: id, owner: req.user.id })); if (!d) throw new Fail(404, 'Not found'); return d; };
 const songView = (s: any) => ({ id: s.id, title: s.title, course: s.course, genre: s.genre, status: s.status, audioUrl: s.audioUrl, lyrics: s.lyrics, shared: s.shared });
@@ -24,16 +31,19 @@ const inOrder = async (req: any, ids: any[]) => {
 };
 const list = (M: any, fields: string[]) => async (req: any, res: any) => res.json({ items: (await M.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((d: any) => Object.fromEntries([['id', d.id], ...fields.map(f => [f, d[f]])])) });
 r.get('/materials', list(Material, ['title', 'course']));
-r.post('/materials', upload.array('files'), async (req: any, res) => {
+r.post('/materials', upload.array('files'), later(async (req: any, res) => {
   const files = (req.files ?? []) as Express.Multer.File[];
-  const parts = [{ text: 'Transcribe the academic content of these files faithfully. Add nothing.' }, ...(await fileParts(files))];
-  const m = await Material.create({ owner: req.user.id, title: files[0].originalname, course: String(req.body.course ?? '').slice(0, 40), text: await gemini(parts) });
+  const chapter = String(req.body.chapter ?? '').replace(/["\n]/g, ' ').trim().slice(0, 80);
+  const parts = [{ text: `The files may hold a whole book. Transcribe faithfully the academic content of ONE chapter only: ${chapter ? `"${chapter}"` : 'the first one'}. If the files have no chapter divisions, transcribe them as one chapter. Add nothing. If that chapter is not in the files, reply with exactly CHAPTER_NOT_FOUND.` }, ...(await fileParts(files))];
+  const notes = await gemini(parts);
+  if (notes.trim() === 'CHAPTER_NOT_FOUND') throw new Fail(422, 'That chapter is not in your upload. Check the number or name.');
+  const m = await Material.create({ owner: req.user.id, title: chapter ? `${files[0].originalname} (${chapter})` : files[0].originalname, course: String(req.body.course ?? '').slice(0, 40), text: notes });
   res.status(201).json({ id: m.id });
-});
-r.post('/lyrics', async (req, res) => { const m: any = await own(Material, req, req.body.materialId); const secs = Number(req.body.duration);
+}));
+r.post('/lyrics', later(async (req, res) => { const m: any = await own(Material, req, req.body.materialId); const secs = Number(req.body.duration);
   const length = [60, 120, 180].includes(secs) ? ` It must be sung in ${secs / 60} minute(s), so keep it under ${secs * 13} characters.` : '';
   const maths = m.maths ? ' This is mathematics: write every formula and symbol in words exactly as spoken (x squared plus five x), keep each formula identical to the material, and repeat key formulas in the chorus.' : '';
-  res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics with [Verse], [Chorus] and [Bridge] tags on their own lines, under 2500 characters, using only this material.${length}${maths} Return only the lyrics:\n${m.text.slice(0, 60000)}` }]) }); });
+  res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics with [Verse], [Chorus] and [Bridge] tags on their own lines, under 2500 characters, using only this material.${length}${maths} Return only the lyrics:\n${m.text.slice(0, 60000)}` }]) }); }));
 
 r.get('/songs', async (req: any, res) => res.json({ items: (await Promise.all((await Song.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((s: any, i: number) => i < 10 ? refresh(s) : s))).map(songView).filter(s => `${s.title} ${s.course} ${s.genre}`.toLowerCase().includes(String(req.query.q ?? '').toLowerCase())) }));
 r.get('/songs/discover', async (req: any, res) => {
@@ -103,14 +113,14 @@ r.delete('/playlists/:id/songs/:songId', async (req: any, res) => {
 r.delete('/playlists/:id', async (req, res) => { await (await own(Playlist, req, req.params.id)).deleteOne(); res.json({}); });
 
 r.get('/quizzes', list(Attempt, ['title', 'score']));
-r.post('/quizzes', async (req: any, res) => {
+r.post('/quizzes', later(async (req: any, res) => {
   const m = await own(Material, req, req.body.materialId); const difficulty = ['easy', 'medium', 'hard'].includes(req.body.difficulty) ? req.body.difficulty : 'medium';
   const out = await gemini([{ text: `From only this material, write 5 ${difficulty} questions mixing multiple choice, true/false and short answer (one to three words). For choice and true/false, answer must exactly equal one of the options. For choice and true/false also give "why": an object mapping each WRONG option to one or two simple sentences telling the student why that choice is wrong. Make "explanation" say why the answer is right. Return JSON {"questions":[{"text":"","options":["only for choice or true/false"],"answer":"","explanation":"","why":{}}]}:\n${m.text.slice(0, 60000)}` }], true);
   const questions = (out.questions ?? []).filter((q: any) => q.text && q.answer).map((q: any, i: number) => ({ ...q, id: `q${i}` }));
   if (!questions.length) throw new Fail(502, 'Could not build a quiz');
   const z = await Quiz.create({ owner: req.user.id, title: m.title, difficulty, questions });
   res.status(201).json({ id: z.id, questions: questions.map(({ id, text, options }: any) => ({ id, text, options: options?.length ? options : undefined })) });
-});
+}));
 r.post('/quizzes/:id/submit', async (req: any, res) => {
   const z = await own(Quiz, req, req.params.id);
   if (await Attempt.exists({ quiz: z.id, owner: req.user.id })) throw new Fail(409, 'Already submitted');

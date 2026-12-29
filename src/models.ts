@@ -12,3 +12,5 @@ export const Txn = make('Txn', { owner, reference: { type: String, unique: true 
 export const Settings = make('Settings', { key: { type: String, unique: true }, plans: String });
 export const Play = make('Play', { owner, song: { type: Types.ObjectId, ref: 'Song', required: true } });
 export const Study = make('Study', { owner, title: String, course: String, maths: Boolean, parts: [{ title: String, materialId: Types.ObjectId, plays: { type: Number, default: 0 }, need: { type: Number, default: 3 }, passed: { type: Boolean, default: false }, quizId: Types.ObjectId, heardAt: Date }] });
+// Slow AI work, kept for an hour.
+export const Job = make('Job', { owner, done: Boolean, result: Schema.Types.Mixed, error: String, code: Number, expires: { type: Date, default: () => new Date(Date.now() + 3600000), expires: 0 } });
