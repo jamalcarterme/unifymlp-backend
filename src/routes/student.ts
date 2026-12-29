@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import multer from 'multer';
-import mammoth from 'mammoth';
+import study from './study';
+import { fileParts } from '../services/files';
 import { Material, Course, Playlist, Song, Quiz, Attempt, User, Play } from '../models';
 import { auth, Fail, text } from '../http';
 import { gemini } from '../services/gemini';
 import { music } from '../services/music';
 import { audioBucket, refresh, refundCharge } from '../services/songs';
 const r = Router(); r.use(auth);
+r.use('/study', study);
 const upload = multer({ limits: { fileSize: 8e6, files: 5 } });
 const own = async (M: any, req: any, id: unknown) => { const d = /^[a-f\d]{24}$/i.test(String(id)) && (await M.findOne({ _id: id, owner: req.user.id })); if (!d) throw new Fail(404, 'Not found'); return d; };
 const songView = (s: any) => ({ id: s.id, title: s.title, course: s.course, genre: s.genre, status: s.status, audioUrl: s.audioUrl, lyrics: s.lyrics, shared: s.shared });
@@ -21,23 +23,17 @@ const inOrder = async (req: any, ids: any[]) => {
   return ids.map(i => found.get(String(i))).filter(Boolean).map(songView);
 };
 const list = (M: any, fields: string[]) => async (req: any, res: any) => res.json({ items: (await M.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((d: any) => Object.fromEntries([['id', d.id], ...fields.map(f => [f, d[f]])])) });
-const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-
 r.get('/materials', list(Material, ['title', 'course']));
 r.post('/materials', upload.array('files'), async (req: any, res) => {
-  const files = (req.files ?? []) as Express.Multer.File[]; if (!files.length) throw new Fail(400, 'Add a file');
-  if (files.reduce((n, f) => n + f.size, 0) > 14e6) throw new Fail(400, 'Files must total under 14 MB');
-  const parts: object[] = [{ text: 'Transcribe the academic content of these files faithfully. Add nothing.' }];
-  for (const f of files) {
-    if (['application/pdf', 'image/png', 'image/jpeg'].includes(f.mimetype)) parts.push({ inline_data: { mime_type: f.mimetype, data: f.buffer.toString('base64') } });
-    else if (f.mimetype === 'text/plain') parts.push({ text: f.buffer.toString('utf8') });
-    else if (f.mimetype === DOCX) parts.push({ text: (await mammoth.extractRawText({ buffer: f.buffer })).value });
-    else throw new Fail(400, 'Use PDF, DOCX, TXT, JPG or PNG');
-  }
+  const files = (req.files ?? []) as Express.Multer.File[];
+  const parts = [{ text: 'Transcribe the academic content of these files faithfully. Add nothing.' }, ...(await fileParts(files))];
   const m = await Material.create({ owner: req.user.id, title: files[0].originalname, course: String(req.body.course ?? '').slice(0, 40), text: await gemini(parts) });
   res.status(201).json({ id: m.id });
 });
-r.post('/lyrics', async (req, res) => { const m = await own(Material, req, req.body.materialId); res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics with [Verse], [Chorus] and [Bridge] tags on their own lines, under 2500 characters, using only this material. Return only the lyrics:\n${m.text.slice(0, 60000)}` }]) }); });
+r.post('/lyrics', async (req, res) => { const m: any = await own(Material, req, req.body.materialId); const secs = Number(req.body.duration);
+  const length = [60, 120, 180].includes(secs) ? ` It must be sung in ${secs / 60} minute(s), so keep it under ${secs * 13} characters.` : '';
+  const maths = m.maths ? ' This is mathematics: write every formula and symbol in words exactly as spoken (x squared plus five x), keep each formula identical to the material, and repeat key formulas in the chorus.' : '';
+  res.json({ lyrics: await gemini([{ text: `Write accurate, memorable educational song lyrics with [Verse], [Chorus] and [Bridge] tags on their own lines, under 2500 characters, using only this material.${length}${maths} Return only the lyrics:\n${m.text.slice(0, 60000)}` }]) }); });
 
 r.get('/songs', async (req: any, res) => res.json({ items: (await Promise.all((await Song.find({ owner: req.user.id }).sort('-createdAt').limit(100)).map((s: any, i: number) => i < 10 ? refresh(s) : s))).map(songView).filter(s => `${s.title} ${s.course} ${s.genre}`.toLowerCase().includes(String(req.query.q ?? '').toLowerCase())) }));
 r.get('/songs/discover', async (req: any, res) => {
@@ -72,16 +68,20 @@ r.get('/songs/:id/audio', async (req: any, res) => {
 });
 r.post('/songs', async (req: any, res) => {
   const m = await own(Material, req, req.body.materialId); const lyrics = text(req.body.lyrics, 'Lyrics', 3000);
-  const genre = text(req.body.genre, 'Genre', 40); const seconds = Number(req.body.duration) === 120 ? 120 : 60;
+  const genre = text(req.body.genre, 'Genre', 40); const asked = Number(req.body.duration); const seconds = [120, 180].includes(asked) ? asked : 60;
   if (!music.ready) throw new Fail(503, 'Music generation is not connected yet');
-  const cost = seconds === 120 ? 2 : 1;
-  // Atomic charge: free song first, then credits.
+  // Song plans: one song each, up to the plan's length. Older credit purchases: 1 credit per minute, 2 minutes at most.
+  const max: number = req.user.maxSeconds ?? 0; const cost = max ? 1 : seconds === 120 ? 2 : 1;
+  // Atomic charge: free song first, then the plan.
   const free = seconds === 60 && (await User.findOneAndUpdate({ _id: req.user.id, freeUsed: false }, { freeUsed: true }));
-  if (!free && !(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gte: cost }, planExpires: { $gt: new Date() } }, { $inc: { credits: -cost } }))) throw new Fail(402, cost > 1 ? 'A 2 minute song needs 2 credits. Your free song is 1 minute.' : 'Buy credits to make another song');
+  if (!free) {
+    if (seconds > (max || 120)) throw new Fail(402, `Your plan allows songs up to ${(max || 120) / 60} minutes`);
+    if (!(await User.findOneAndUpdate({ _id: req.user.id, credits: { $gte: cost }, planExpires: { $gt: new Date() } }, { $inc: { credits: -cost } }))) throw new Fail(402, 'Choose a plan to make more songs');
+  }
   const charge = free ? 'free' : 'credit';
   try {
     const providerJobId = await music.submit({ title: m.title, lyrics, genre, seconds });
-    const s = await Song.create({ owner: req.user.id, title: m.title, course: m.course, lyrics, genre, status: 'generating_music', providerJobId, charge, cost });
+    const s = await Song.create({ owner: req.user.id, materialId: m._id, seconds, title: m.title, course: m.course, lyrics, genre, status: 'generating_music', providerJobId, charge, cost });
     res.status(202).json(songView(s));
   } catch (e) { await refundCharge(req.user.id, charge, cost); throw e; }
 });
@@ -127,6 +127,6 @@ r.patch('/users/profile', async (req: any, res) => { await User.updateOne({ _id:
 r.get('/dashboard', async (req: any, res) => {
   const owner = req.user.id; const [songs, mats, courses, tries] = await Promise.all([Song, Material, Course, Attempt].map((M: any) => M.find({ owner }).sort('-createdAt').limit(5)));
   const recent = await Play.find({ owner }).sort('-updatedAt').limit(5);
-  res.json({ name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.planExpires > new Date() ? req.user.credits : 0, plan: req.user.planExpires > new Date() ? req.user.plan : 'Free', recentlyPlayed: await inOrder(req, recent.map((p: any) => p.song)), recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
+  res.json({ maxMinutes: req.user.planExpires > new Date() && req.user.maxSeconds ? req.user.maxSeconds / 60 : 0, name: req.user.name, freeAvailable: !req.user.freeUsed, credits: req.user.planExpires > new Date() ? req.user.credits : 0, plan: req.user.planExpires > new Date() ? req.user.plan : 'Free', recentlyPlayed: await inOrder(req, recent.map((p: any) => p.song)), recommended: songs.map(songView), materials: mats.map((m: any) => ({ title: m.title, course: m.course })), courses: courses.map((c: any) => ({ code: c.code, title: c.title })), quizResults: tries.map((a: any) => ({ title: a.title, score: a.score })) });
 });
 export default r;

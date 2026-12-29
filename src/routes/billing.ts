@@ -4,8 +4,9 @@ import { env } from '../config';
 import { Settings, Txn, User } from '../models';
 import { music } from '../services/music';
 import { auth, Fail } from '../http';
-const DEFAULTS = [{ id: 'starter', name: 'Starter', price: 1500, credits: 10 }, { id: 'advanced', name: 'Advanced', price: 3000, credits: 25 }, { id: 'pro', name: 'Pro', price: 5000, credits: 50 }];
-export const plans = async (): Promise<any[]> => JSON.parse((await Settings.findOne({ key: 'main' }))?.plans || JSON.stringify(DEFAULTS));
+const DEFAULTS = [{ id: 'starter', name: 'Starter', price: 1500, songs: 5, minutes: 2 }, { id: 'advanced', name: 'Advanced', price: 3000, songs: 7, minutes: 3 }, { id: 'pro', name: 'Pro', price: 5000, songs: 14, minutes: 3 }];
+// Saved plans from the old credit format are ignored.
+export const plans = async (): Promise<any[]> => { const saved = JSON.parse((await Settings.findOne({ key: 'main' }))?.plans || '[]'); return saved.length && saved.every((p: any) => p.songs && p.minutes) ? saved : DEFAULTS; };
 const paystack = async (path: string, body?: object): Promise<any> => {
   if (!env.paystack) throw new Fail(503, 'Payments are not configured');
   const r = await fetch('https://api.paystack.co' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${env.paystack}`, 'Content-Type': 'application/json' } });
@@ -20,7 +21,7 @@ async function settle(reference: string) {
   if (await Txn.findOneAndUpdate({ reference, status: 'pending' }, { status: 'success' })) {
     // Keep unused credits from a plan that is still running.
     const u = await User.findById(t.owner); const left = u?.planExpires > new Date() ? u.credits : 0;
-    await User.updateOne({ _id: t.owner }, { credits: left + t.credits, plan: t.plan, planExpires: new Date(Date.now() + 30 * 864e5) });
+    await User.updateOne({ _id: t.owner }, { credits: left + t.credits, maxSeconds: t.maxSeconds ?? null, plan: t.plan, planExpires: new Date(Date.now() + 30 * 864e5) });
   }
 }
 export const webhook: RequestHandler = async (req, res) => {
@@ -35,7 +36,7 @@ r.post('/checkout', auth, async (req: any, res) => {
   if (!music.ready) throw new Fail(503, 'Paid plans open when song generation goes live');
   const p = (await plans()).find(x => x.id === req.body.planId); if (!p) throw new Fail(404, 'Plan not found');
   const reference = `um_${crypto.randomUUID()}`;
-  await Txn.create({ owner: req.user.id, reference, amount: p.price, credits: p.credits, plan: p.name });
+  await Txn.create({ owner: req.user.id, reference, amount: p.price, credits: p.songs, maxSeconds: p.minutes * 60, plan: p.name });
   const d = await paystack('/transaction/initialize', { email: req.user.email, amount: p.price * 100, reference, callback_url: `${env.origins[0]}/subscription` });
   res.json({ authorizationUrl: d.authorization_url });
 });

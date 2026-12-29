@@ -8,7 +8,7 @@ const revenue = async () => (await Txn.aggregate([{ $match: { status: 'success' 
 r.get('/settings', async (_req, res) => res.json({ settings: { plans: JSON.stringify(await plans()) } }));
 r.patch('/settings', async (req, res) => {
   let p: any; try { p = JSON.parse(req.body.plans); } catch { throw new Fail(400, 'Plans must be valid JSON'); }
-  if (!Array.isArray(p) || !p.every(x => x.id && x.name && x.price > 0 && x.credits > 0)) throw new Fail(400, 'Each plan needs id, name, price and credits');
+  if (!Array.isArray(p) || !p.every(x => x.id && x.name && x.price > 0 && x.songs > 0 && [1, 2, 3].includes(x.minutes))) throw new Fail(400, 'Each plan needs id, name, price, songs and minutes (1 to 3)');
   await Settings.updateOne({ key: 'main' }, { plans: JSON.stringify(p) }, { upsert: true }); res.json({});
 });
 r.get('/:tab', async (req, res) => {
