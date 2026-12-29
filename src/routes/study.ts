@@ -62,7 +62,7 @@ r.post('/:id/parts/:n/quiz', async (req: any, res) => {
   if (part.plays < part.need) throw new Fail(403, 'Listen to the song first');
   const m: any = await Material.findById(part.materialId);
   if (!m) throw new Fail(404, 'The notes for this part were removed');
-  const out = await gemini([{ text: `From only this material, write 5 multiple choice questions, each with 4 options. The answer must exactly equal one option.${s.maths ? ' At least 3 must require a short calculation using the formulas. Check every answer by working it out.' : ''} Return JSON {"questions":[{"text":"","options":[],"answer":"","explanation":""}]}:\n${m.text.slice(0, 30000)}` }], true);
+  const out = await gemini([{ text: `From only this material, write 5 multiple choice questions, each with 4 options. The answer must exactly equal one option. Also give \"why\": an object mapping each WRONG option to one or two simple sentences telling the student why that choice is wrong, and make \"explanation\" say why the answer is right.${s.maths ? ' At least 3 must require a short calculation using the formulas. Check every answer by working it out.' : ''} Return JSON {"questions":[{"text":"","options":[],"answer":"","explanation":"","why":{}}]}:\n${m.text.slice(0, 30000)}` }], true);
   const questions = (out.questions ?? []).filter((q: any) => q.text && q.options?.length > 1 && q.options.includes(q.answer)).map((q: any, i: number) => ({ ...q, id: `q${i}` }));
   if (questions.length < 3) throw new Fail(502, 'Could not build a quiz. Try again.');
   const z = await Quiz.create({ owner: req.user.id, title: part.title, difficulty: 'medium', questions });
@@ -80,6 +80,6 @@ r.post('/:id/parts/:n/submit', async (req: any, res) => {
   await Attempt.create({ owner: req.user.id, quiz: z.id, title: z.title, score });
   // A fail asks for one more full listen, then a fresh quiz.
   await Study.updateOne({ _id: s._id }, passed ? { [`parts.${n}.passed`]: true } : { [`parts.${n}.need`]: part.plays + 1 });
-  res.json({ score, passed, results: z.questions.map((q: any, i: number) => ({ question: q.text, correct: right[i], ...(passed && { answer: q.answer, explanation: q.explanation }) })) });
+  res.json({ score, passed, results: z.questions.map((q: any, i: number) => ({ question: q.text, correct: right[i], yours: req.body.answers?.[q.id] ?? '', answer: q.answer, explanation: q.explanation, why: right[i] ? undefined : q.why?.[req.body.answers?.[q.id]] })) });
 });
 export default r;

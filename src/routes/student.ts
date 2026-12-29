@@ -105,7 +105,7 @@ r.delete('/playlists/:id', async (req, res) => { await (await own(Playlist, req,
 r.get('/quizzes', list(Attempt, ['title', 'score']));
 r.post('/quizzes', async (req: any, res) => {
   const m = await own(Material, req, req.body.materialId); const difficulty = ['easy', 'medium', 'hard'].includes(req.body.difficulty) ? req.body.difficulty : 'medium';
-  const out = await gemini([{ text: `From only this material, write 5 ${difficulty} questions mixing multiple choice, true/false and short answer (one to three words). For choice and true/false, answer must exactly equal one of the options. Return JSON {"questions":[{"text":"","options":["only for choice or true/false"],"answer":"","explanation":""}]}:\n${m.text.slice(0, 60000)}` }], true);
+  const out = await gemini([{ text: `From only this material, write 5 ${difficulty} questions mixing multiple choice, true/false and short answer (one to three words). For choice and true/false, answer must exactly equal one of the options. For choice and true/false also give "why": an object mapping each WRONG option to one or two simple sentences telling the student why that choice is wrong. Make "explanation" say why the answer is right. Return JSON {"questions":[{"text":"","options":["only for choice or true/false"],"answer":"","explanation":"","why":{}}]}:\n${m.text.slice(0, 60000)}` }], true);
   const questions = (out.questions ?? []).filter((q: any) => q.text && q.answer).map((q: any, i: number) => ({ ...q, id: `q${i}` }));
   if (!questions.length) throw new Fail(502, 'Could not build a quiz');
   const z = await Quiz.create({ owner: req.user.id, title: m.title, difficulty, questions });
@@ -116,7 +116,7 @@ r.post('/quizzes/:id/submit', async (req: any, res) => {
   if (await Attempt.exists({ quiz: z.id, owner: req.user.id })) throw new Fail(409, 'Already submitted');
   const norm = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   // Short answers are marked by exact match.
-  const results = z.questions.map((q: any) => ({ question: q.text, correct: norm(req.body.answers?.[q.id]) === norm(q.answer) ? 'Yes' : 'No', answer: q.answer, explanation: q.explanation }));
+  const results = z.questions.map((q: any) => ({ question: q.text, correct: norm(req.body.answers?.[q.id]) === norm(q.answer) ? 'Yes' : 'No', yours: String(req.body.answers?.[q.id] ?? ''), answer: q.answer, explanation: q.explanation, why: norm(req.body.answers?.[q.id]) === norm(q.answer) ? undefined : q.why?.[req.body.answers?.[q.id]] }));
   const score = Math.round((results.filter((x: any) => x.correct === 'Yes').length / results.length) * 100);
   await Attempt.create({ owner: req.user.id, quiz: z.id, title: z.title, score });
   res.json({ score, results });
